@@ -108,6 +108,22 @@ def reserve(db, channel, day):
         return slug
 
 
+def notify(token, message):
+    recipient = os.getenv("NOTIFY_CHAT_ID", "").strip()
+    if not recipient.isascii() or not recipient.isdecimal() or int(recipient) <= 0:
+        print("Для личных уведомлений задайте NOTIFY_CHAT_ID.", flush=True)
+        return
+    request = Request(f"https://api.telegram.org/bot{token}/sendMessage",
+                      data=json.dumps({"chat_id": recipient, "text": message}).encode(),
+                      headers={"Content-Type": "application/json"})
+    try:
+        with urlopen(request, timeout=30) as response:
+            if not json.load(response).get("ok"):
+                raise ValueError()
+    except (OSError, ValueError):
+        print("::warning::Не удалось доставить личное уведомление. Проверьте NOTIFY_CHAT_ID и /start.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preview", action="store_true")
@@ -127,10 +143,12 @@ def main():
         day = now.date().isoformat()
         slug = reserve(db, channel, day) if now.weekday() == 2 and now.time() >= target else None
         if slug:
+            title = slug.lstrip("0123456789-").replace("-", " ")
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     req = video_request(token, channel, prepare_video(slug, Path(tmp)))
             except Exception:
+                notify(token, f"❌ {title}: видео не загружено. Не удалось подготовить файл.")
                 with db:
                     db.execute("DELETE FROM posts WHERE channel=? AND day=?", (channel, day))
                 raise
@@ -145,10 +163,15 @@ def main():
                         delay = json.load(exc).get("parameters", {}).get("retry_after", 60)
                         time.sleep(delay)
                         continue
+                    notify(token, f"❌ {title}: видео не загружено. Telegram отклонил отправку (код {exc.code}).")
                     raise SystemExit(f"Telegram отклонил запрос ({exc.code}). Проверьте токен, канал и права.")
+                notify(token, f"⚠️ {title}: Telegram не подтвердил загрузку. Проверь канал.")
                 raise SystemExit("Доставка видео не подтверждена") from None
-            except (URLError, OSError, ValueError):
+            except (URLError, OSError, ValueError, KeyError, TypeError):
+                notify(token, f"⚠️ {title}: ответ Telegram не получен. Проверь канал.")
                 raise SystemExit("Ответ Telegram не получен") from None
+            else:
+                notify(token, f"✅ {title}: видео загружено в канал.")
         if args.once:
             return
         time.sleep(15)
