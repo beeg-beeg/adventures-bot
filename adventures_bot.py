@@ -155,6 +155,8 @@ def check_commands(db, channel, token):
     owner = os.environ["NOTIFY_CHAT_ID"].strip()
     if not owner.isdecimal() or int(owner) <= 0:
         raise SystemExit("Укажите числовой NOTIFY_CHAT_ID")
+    print("Telegram bot:", telegram(token, "getMe", {})["username"])
+    print("Проверка входящих команд")
     params = {"allowed_updates": ["message"], "timeout": 0}
     while True:
         updates = telegram(token, "getUpdates", params)
@@ -163,6 +165,8 @@ def check_commands(db, channel, token):
         for update in updates:
             msg = update.get("message", {})
             chat = msg.get("chat", {})
+            if msg.get("text") == "/start":
+                print("Получен /start. Личный чат владельца:", str(chat.get("id")) == owner)
             words = msg.get("text", "").split()
             if (chat.get("type") == "private" and str(chat.get("id")) == owner
                     and words and words[0].split("@")[0] == "/start"):
