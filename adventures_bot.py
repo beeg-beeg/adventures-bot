@@ -124,10 +124,57 @@ def notify(token, message):
         print("::warning::Не удалось доставить личное уведомление. Проверьте NOTIFY_CHAT_ID и /start.", flush=True)
 
 
+def record(db, channel, day, slug, outcome):
+    with db:
+        db.execute("INSERT INTO deliveries VALUES (?, ?, ?, ?)", (channel, day, slug, outcome))
+
+
+def statistics(db, channel):
+    rows = db.execute("SELECT day, slug, outcome FROM deliveries WHERE channel=? ORDER BY rowid DESC",
+                      (channel,)).fetchall()
+    sent = [row for row in rows if row[2] == "sent"]
+    failed = sum(row[2] == "failed" for row in rows)
+    unknown = sum(row[2] == "unknown" for row in rows)
+    lines = ["📊 Статистика отправлений", f"✅ Опубликовано: {len(sent)}",
+             f"❌ Не удалось: {failed}", f"⚠️ Без подтверждения: {unknown}"]
+    if sent:
+        day, slug, _ = sent[0]
+        title = slug.lstrip("0123456789-").replace("-", " ")
+        lines.append(f"Последний выпуск: {title} ({day})")
+    return "\n".join(lines)
+
+
+def telegram(token, method, fields):
+    req = Request(f"https://api.telegram.org/bot{token}/{method}",
+                  data=json.dumps(fields).encode(), headers={"Content-Type": "application/json"})
+    with urlopen(req, timeout=30) as response:
+        return json.load(response)["result"]
+
+
+def check_commands(db, channel, token):
+    owner = os.environ["NOTIFY_CHAT_ID"].strip()
+    if not owner.isdecimal() or int(owner) <= 0:
+        raise SystemExit("Укажите числовой NOTIFY_CHAT_ID")
+    params = {"allowed_updates": ["message"], "timeout": 0}
+    while True:
+        updates = telegram(token, "getUpdates", params)
+        if not updates:
+            return
+        for update in updates:
+            msg = update.get("message", {})
+            chat = msg.get("chat", {})
+            words = msg.get("text", "").split()
+            if (chat.get("type") == "private" and str(chat.get("id")) == owner
+                    and words and words[0].split("@")[0] == "/start"):
+                telegram(token, "sendMessage", {"chat_id": owner, "text": statistics(db, channel)})
+            params["offset"] = update["update_id"] + 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--commands", action="store_true")
     args = parser.parse_args()
     if args.preview:
         print("Видео без подписи:", random.choice(SLUGS))
@@ -137,6 +184,10 @@ def main():
     target = datetime.strptime(os.getenv("POST_TIME", "10:00"), "%H:%M").time()
     db = sqlite3.connect(Path(__file__).with_suffix(".sqlite3"))
     db.execute("CREATE TABLE IF NOT EXISTS posts(channel TEXT, day TEXT, slug TEXT, PRIMARY KEY(channel,day))")
+    db.execute("CREATE TABLE IF NOT EXISTS deliveries(channel TEXT, day TEXT, slug TEXT, outcome TEXT)")
+    if args.commands:
+        check_commands(db, channel, token)
+        return
     print(f"Канал {channel}, по средам в {target:%H:%M} МСК. После этого времени первый пост выйдет сразу.", flush=True)
     while True:
         now = datetime.now(ZoneInfo("Europe/Moscow"))
@@ -148,6 +199,7 @@ def main():
                 with tempfile.TemporaryDirectory() as tmp:
                     req = video_request(token, channel, prepare_video(slug, Path(tmp)))
             except Exception:
+                record(db, channel, day, slug, "failed")
                 notify(token, f"❌ {title}: видео не загружено. Не удалось подготовить файл.")
                 with db:
                     db.execute("DELETE FROM posts WHERE channel=? AND day=?", (channel, day))
@@ -163,14 +215,18 @@ def main():
                         delay = json.load(exc).get("parameters", {}).get("retry_after", 60)
                         time.sleep(delay)
                         continue
+                    record(db, channel, day, slug, "failed")
                     notify(token, f"❌ {title}: видео не загружено. Telegram отклонил отправку (код {exc.code}).")
                     raise SystemExit(f"Telegram отклонил запрос ({exc.code}). Проверьте токен, канал и права.")
+                record(db, channel, day, slug, "unknown")
                 notify(token, f"⚠️ {title}: Telegram не подтвердил загрузку. Проверь канал.")
                 raise SystemExit("Доставка видео не подтверждена") from None
             except (URLError, OSError, ValueError, KeyError, TypeError):
+                record(db, channel, day, slug, "unknown")
                 notify(token, f"⚠️ {title}: ответ Telegram не получен. Проверь канал.")
                 raise SystemExit("Ответ Telegram не получен") from None
             else:
+                record(db, channel, day, slug, "sent")
                 notify(token, f"✅ {title}: видео загружено в канал.")
         if args.once:
             return
