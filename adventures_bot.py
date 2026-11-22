@@ -11,7 +11,12 @@ import json
 import os
 import random
 import sqlite3
+import subprocess
+import tempfile
 import time
+from html.parser import HTMLParser
+from urllib.parse import urljoin
+from uuid import uuid4
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -24,11 +29,68 @@ SLUGS = ("01-Peanuts", "02-Hobbies", "03-Update-Day", "04-Autumn-Leaves",
          "Just-Jay", "Just-Matt", "Just-Moustache")
 
 
-def payload(channel, slug):
-    title = slug.lstrip("0123456789-").replace("-", " ")
-    return {"chat_id": channel, "text": f"Nirvanna the Band the Show\nThe Adventures · {title}",
-            "reply_markup": {"inline_keyboard": [[{"text": "▶ Смотреть серию",
-                                                   "url": BASE + slug + "/"}]]}}
+class VideoSources(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_video = False
+        self.urls = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "video":
+            self.in_video = True
+        src = dict(attrs).get("src")
+        if self.in_video and tag in ("video", "source") and src:
+            self.urls.append(src)
+
+    def handle_endtag(self, tag):
+        if tag == "video":
+            self.in_video = False
+
+
+def prepare_video(slug, directory):
+    page = BASE + slug + "/"
+    with urlopen(page, timeout=60) as response:
+        parser = VideoSources()
+        parser.feed(response.read().decode("utf-8"))
+    source = directory / "source"
+    for src in parser.urls:
+        result = subprocess.run(["curl", "--fail", "--silent", "--show-error",
+                                 "--location", "--retry", "3", "--max-time", "600",
+                                 "--referer", page, "--output", str(source), urljoin(page, src)])
+        if result.returncode == 0:
+            break
+    else:
+        raise ValueError("Не удалось скачать видео: " + slug)
+    probe = subprocess.check_output(["ffprobe", "-v", "error", "-show_format",
+                                     "-show_streams", "-of", "json", str(source)])
+    media = json.loads(probe)
+    size_limit = 49_000_000
+    codecs = {s.get("codec_name") for s in media["streams"]}
+    if ("mp4" in media["format"]["format_name"] and "h264" in codecs
+            and source.stat().st_size <= size_limit):
+        return source
+    duration = float(media["format"]["duration"])
+    rate = min(2400000, int(size_limit * 7 / duration) - 96000)
+    output = directory / "episode.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(source), "-map", "0:v:0",
+                    "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-b:v", str(rate),
+                    "-maxrate", str(rate), "-bufsize", str(2 * rate), "-c:a", "aac",
+                    "-b:a", "96k", "-movflags", "+faststart", str(output)], check=True)
+    if output.stat().st_size > size_limit:
+        raise ValueError("Видео превышает лимит загрузки")
+    return output
+
+
+def video_request(token, channel, video):
+    boundary = uuid4().hex
+    fields = []
+    for key, value in (("chat_id", channel), ("supports_streaming", "true")):
+        fields.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
+    fields.append(f'--{boundary}\r\nContent-Disposition: form-data; name="video"; filename="episode.mp4"\r\nContent-Type: video/mp4\r\n\r\n'.encode())
+    fields.extend([video.read_bytes(), f"\r\n--{boundary}--\r\n".encode()])
+    return Request(f"https://api.telegram.org/bot{token}/sendVideo", data=b"".join(fields),
+                   headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
 
 
 def reserve(db, channel, day):
@@ -52,7 +114,7 @@ def main():
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     if args.preview:
-        print(json.dumps(payload("@channel", random.choice(SLUGS)), ensure_ascii=False, indent=2))
+        print("Видео без подписи:", random.choice(SLUGS))
         return
     token = os.getenv("BOT_TOKEN") or getpass.getpass("Токен от @BotFather: ")
     channel = os.getenv("CHANNEL_ID") or input("@имя или ID канала: ").strip()
@@ -65,11 +127,15 @@ def main():
         day = now.date().isoformat()
         slug = reserve(db, channel, day) if now.weekday() == 2 and now.time() >= target else None
         if slug:
-            req = Request(f"https://api.telegram.org/bot{token}/sendMessage",
-                          data=json.dumps(payload(channel, slug)).encode(),
-                          headers={"Content-Type": "application/json"})
             try:
-                with urlopen(req, timeout=30) as response:
+                with tempfile.TemporaryDirectory() as tmp:
+                    req = video_request(token, channel, prepare_video(slug, Path(tmp)))
+            except Exception:
+                with db:
+                    db.execute("DELETE FROM posts WHERE channel=? AND day=?", (channel, day))
+                raise
+            try:
+                with urlopen(req, timeout=300) as response:
                     print("Опубликовано:", slug, json.load(response)["result"]["message_id"], flush=True)
             except HTTPError as exc:
                 if 400 <= exc.code < 500:
@@ -80,9 +146,9 @@ def main():
                         time.sleep(delay)
                         continue
                     raise SystemExit(f"Telegram отклонил запрос ({exc.code}). Проверьте токен, канал и права.")
-                print("Доставка не подтверждена. Проверьте канал. Следующая отправка в следующую среду.", flush=True)
+                raise SystemExit("Доставка видео не подтверждена") from None
             except (URLError, OSError, ValueError):
-                print("Ответ не получен. Проверьте канал. Следующая отправка в следующую среду.", flush=True)
+                raise SystemExit("Ответ Telegram не получен") from None
         if args.once:
             return
         time.sleep(15)
