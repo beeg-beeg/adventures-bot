@@ -1,0 +1,34 @@
+name: Wednesday episode
+on:
+  schedule:
+    - cron: '0 7 * * 3'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: adventures-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish episode
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+        run: |
+          test -n "$BOT_TOKEN" && test -n "$CHANNEL_ID" || exit 1
+          python3 adventures_bot.py --once
+      - name: Save episode history
+        if: always()
+        run: |
+          if [ -f adventures_bot.sqlite3 ]; then
+            git config user.name github-actions
+            git config user.email github-actions@users.noreply.github.com
+            git add adventures_bot.sqlite3
+            if ! git diff --cached --quiet; then
+              git commit -m "Save episode history"
+              git push
+            fi
+          fi
