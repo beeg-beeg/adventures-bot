@@ -18,6 +18,7 @@ jobs:
       - name: Publish episode
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          NOTIFY_CHAT_ID: ${{ secrets.NOTIFY_CHAT_ID }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
         run: |
           test -n "$BOT_TOKEN" && test -n "$CHANNEL_ID" || exit 1
