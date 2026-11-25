@@ -8,6 +8,11 @@ on:
     - cron: '0 7 * * 3'
     - cron: '12,42 * * * *'
   workflow_dispatch:
+    inputs:
+      recover:
+        description: Recover one due Wednesday episode using the saved history
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -18,8 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - name: Install video tools
-        if: github.event.schedule == '0 7 * * 3'
+        if: (github.event.schedule == '0 7 * * 3' || (github.event_name == 'workflow_dispatch' && inputs.recover))
         run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Publish episode
         env:
@@ -28,13 +35,13 @@ jobs:
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
         run: |
           test -n "$BOT_TOKEN" && test -n "$CHANNEL_ID" || exit 1
-          if [ "${{ github.event.schedule }}" != "0 7 * * 3" ]; then
+          if [ "${{ github.event.schedule }}" != "0 7 * * 3" ] && [ "${{ inputs.recover }}" != "true" ]; then
             python3 adventures_bot.py --commands
           else
             python3 adventures_bot.py --once
           fi
       - name: Save episode history
-        if: always() && github.event.schedule == '0 7 * * 3'
+        if: always() && (github.event.schedule == '0 7 * * 3' || (github.event_name == 'workflow_dispatch' && inputs.recover))
         run: |
           if [ -f adventures_bot.sqlite3 ]; then
             git config user.name github-actions
