@@ -136,6 +136,11 @@ def check_commands(db, channel, token):
     if not owner.isdecimal() or int(owner) <= 0:
         raise SystemExit("Укажите числовой NOTIFY_CHAT_ID")
     print("Telegram bot:", telegram(token, "getMe", {})["username"])
+    try:
+        telegram(token, "getChat", {"chat_id": channel})
+    except HTTPError as exc:
+        reason = json.load(exc).get("description", "Telegram error")
+        print("::warning::Канал недоступен:", reason)
     print("Проверка входящих команд")
     params = {"allowed_updates": ["message"], "timeout": 0}
     while True:
@@ -200,7 +205,9 @@ def main():
                         time.sleep(delay)
                         continue
                     record(db, channel, day, slug, "failed")
-                    notify(token, f"❌ {title}: видео не загружено. Telegram отклонил отправку (код {exc.code}).")
+                    reason = json.load(exc).get("description", str(exc.code))
+                    print("Telegram:", reason)
+                    notify(token, f"❌ {title}: видео не загружено. {reason}")
                     raise SystemExit(f"Telegram отклонил запрос ({exc.code}). Проверьте токен, канал и права.")
                 record(db, channel, day, slug, "unknown")
                 notify(token, f"⚠️ {title}: Telegram не подтвердил загрузку. Проверь канал.")
