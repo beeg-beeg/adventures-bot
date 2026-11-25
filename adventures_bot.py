@@ -14,8 +14,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
-from html.parser import HTMLParser
-from urllib.parse import urljoin
+from urllib.parse import quote
 from uuid import uuid4
 from datetime import datetime
 from pathlib import Path
@@ -29,38 +28,19 @@ SLUGS = ("01-Peanuts", "02-Hobbies", "03-Update-Day", "04-Autumn-Leaves",
          "Just-Jay", "Just-Matt", "Just-Moustache")
 
 
-class VideoSources(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.in_video = False
-        self.urls = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "video":
-            self.in_video = True
-        src = dict(attrs).get("src")
-        if self.in_video and tag in ("video", "source") and src:
-            self.urls.append(src)
-
-    def handle_endtag(self, tag):
-        if tag == "video":
-            self.in_video = False
+ARCHIVE = "https://archive.org/download/NTBTS_Webseries_Extras/The%20Adventures/"
+VIDEO_FILES = dict(zip(SLUGS, (
+    "01 Peanuts (Complete).mp4", "02 Hobbies.mp4", "03 Update Day.mp4",
+    "04 Autumn Leaves.mp4", "FLVs/tcm.mp4", "06 Turner Classic Movies 2.mp4",
+    "07 Just Jay.mp4", "08 Just Matt.mp4", "09 Just Moustache.mp4",
+)))
 
 
 def prepare_video(slug, directory):
-    page = BASE + slug + "/"
-    with urlopen(page, timeout=60) as response:
-        parser = VideoSources()
-        parser.feed(response.read().decode("utf-8"))
     source = directory / "source"
-    for src in parser.urls:
-        result = subprocess.run(["curl", "--fail", "--silent", "--show-error",
-                                 "--location", "--retry", "3", "--max-time", "600",
-                                 "--referer", page, "--output", str(source), urljoin(page, src)])
-        if result.returncode == 0:
-            break
-    else:
-        raise ValueError("Не удалось скачать видео: " + slug)
+    subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
+                    "--retry", "3", "--max-time", "600", "--output", str(source),
+                    ARCHIVE + quote(VIDEO_FILES[slug])], check=True)
     probe = subprocess.check_output(["ffprobe", "-v", "error", "-show_format",
                                      "-show_streams", "-of", "json", str(source)])
     media = json.loads(probe)
