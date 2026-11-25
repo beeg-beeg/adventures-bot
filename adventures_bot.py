@@ -36,11 +36,33 @@ VIDEO_FILES = dict(zip(SLUGS, (
 )))
 
 
+WEB_FILES = {
+    "The Beginning": "NTBTS E01 the beginning.mp4",
+    "The Buzz": "NTBTS E02 the buzz.mp4",
+    "The Break In": "NTBTS E03 the break in.mp4",
+    "The Basement": "NTBTS E04 the basement.mp4",
+    "The Banned": "NTBTS E05 the banned.mp4",
+    "The B-Day": "NTBTS E06 the bday.mp4",
+    "The Battle of the Bands": "NTBTS E07 the battle of the bands.mp4",
+    "The Burn": "NTBTS E08 the burn.mp4",
+    "The Band": "NTBTS E09 the band.mp4",
+    "The Rivoli": "NTBTS E10 the rivoli.mp4",
+    "The Buena Vista Social Club": "NTBTS E11 the buena vista social club (bonus episode).mp4",
+}
+WEB_ARCHIVE = "https://archive.org/download/FFTGTG_Web_DVD/"
+
+
+def draw_pool():
+    return tuple(WEB_FILES) if random.randrange(100) < 5 else SLUGS
+
+
 def prepare_video(slug, directory):
+    url = (WEB_ARCHIVE + quote(WEB_FILES[slug]) if slug in WEB_FILES
+           else ARCHIVE + quote(VIDEO_FILES[slug]))
     source = directory / "source"
     subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
                     "--retry", "3", "--max-time", "600", "--output", str(source),
-                    ARCHIVE + quote(VIDEO_FILES[slug])], check=True)
+                    url], check=True)
     probe = subprocess.check_output(["ffprobe", "-v", "error", "-show_format",
                                      "-show_streams", "-of", "json", str(source)])
     media = json.loads(probe)
@@ -80,10 +102,12 @@ def reserve(db, channel, day):
                             (channel,)).fetchall()
         if db.execute("SELECT 1 FROM posts WHERE channel=? AND day=?", (channel, day)).fetchone():
             return None
-        used = {row[0] for row in recent[:len(recent) % len(SLUGS)]}
-        if recent:
-            used.add(recent[0][0])
-        slug = random.choice([s for s in SLUGS if s not in used])
+        pool = draw_pool()
+        history = [slug for (slug,) in recent if slug in pool]
+        used = set(history[:len(history) % len(pool)])
+        if history:
+            used.add(history[0])
+        slug = random.choice([s for s in pool if s not in used])
         db.execute("INSERT INTO posts VALUES (?,?,?)", (channel, day, slug))
         return slug
 
@@ -166,7 +190,7 @@ def main():
     parser.add_argument("--commands", action="store_true")
     args = parser.parse_args()
     if args.preview:
-        print("Видео без подписи:", random.choice(SLUGS))
+        print("Видео без подписи:", random.choice(draw_pool()))
         return
     token = os.getenv("BOT_TOKEN") or getpass.getpass("Токен от @BotFather: ")
     channel = os.getenv("CHANNEL_ID") or input("@имя или ID канала: ").strip()
@@ -226,3 +250,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
