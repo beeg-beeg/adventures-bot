@@ -5,7 +5,8 @@ on:
       - 'adventures_bot.py'
       - '.github/workflows/post.yml'
   schedule:
-    - cron: '0 7 * * 3'
+    - cron: '45 6 * * 3'
+    - cron: '15,45 7-10 * * 3'
     - cron: '12,42 * * * *'
   workflow_dispatch:
     inputs:
@@ -26,7 +27,7 @@ jobs:
         with:
           ref: main
       - name: Install video tools
-        if: (github.event.schedule == '0 7 * * 3' || (github.event_name == 'workflow_dispatch' && inputs.recover))
+        if: (github.event.schedule == '45 6 * * 3' || github.event.schedule == '15,45 7-10 * * 3' || (github.event_name == 'workflow_dispatch' && inputs.recover))
         run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Publish episode
         env:
@@ -35,13 +36,13 @@ jobs:
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
         run: |
           test -n "$BOT_TOKEN" && test -n "$CHANNEL_ID" || exit 1
-          if [ "${{ github.event.schedule }}" != "0 7 * * 3" ] && [ "${{ inputs.recover }}" != "true" ]; then
+          if [ "${{ github.event.schedule }}" != "45 6 * * 3" ] && [ "${{ github.event.schedule }}" != "15,45 7-10 * * 3" ] && [ "${{ inputs.recover }}" != "true" ]; then
             python3 adventures_bot.py --commands
           else
             python3 adventures_bot.py --once
           fi
       - name: Save episode history
-        if: always() && (github.event.schedule == '0 7 * * 3' || (github.event_name == 'workflow_dispatch' && inputs.recover))
+        if: always() && (github.event.schedule == '45 6 * * 3' || github.event.schedule == '15,45 7-10 * * 3' || (github.event_name == 'workflow_dispatch' && inputs.recover))
         run: |
           if [ -f adventures_bot.sqlite3 ]; then
             git config user.name github-actions
@@ -49,6 +50,7 @@ jobs:
             git add adventures_bot.sqlite3
             if ! git diff --cached --quiet; then
               git commit -m "Save episode history"
+              git pull --rebase --autostash origin main
               git push
             fi
           fi

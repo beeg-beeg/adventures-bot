@@ -16,11 +16,14 @@ import tempfile
 import time
 from urllib.parse import quote
 from uuid import uuid4
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
+
+MOSCOW = ZoneInfo("Europe/Moscow")
+PREPARE_WINDOW = timedelta(minutes=30)
 
 BASE = "https://nirvannathebandthe.show/extras/webseries/the-adventures/"
 SLUGS = ("01-Peanuts", "02-Hobbies", "03-Update-Day", "04-Autumn-Leaves",
@@ -82,6 +85,21 @@ def prepare_video(slug, directory):
     if output.stat().st_size > size_limit:
         raise ValueError("Видео превышает лимит загрузки")
     return output
+
+
+def prepare_video_with_retries(slug, directory, attempts=3, base_delay=15):
+    """Prepare video with retries for transient download or encoding errors."""
+    for attempt in range(1, attempts + 1):
+        attempt_dir = directory / f"attempt-{attempt}"
+        attempt_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            return prepare_video(slug, attempt_dir)
+        except Exception as exc:
+            if attempt == attempts:
+                raise
+            delay = base_delay * attempt
+            print(f"Попытка {attempt}/{attempts} подготовки {slug} не удалась ({exc}); повтор через {delay} с.", flush=True)
+            time.sleep(delay)
 
 
 def video_request(token, channel, video):
@@ -203,14 +221,21 @@ def main():
         return
     print(f"Канал {channel}, по средам в {target:%H:%M} МСК. После этого времени первый пост выйдет сразу.", flush=True)
     while True:
-        now = datetime.now(ZoneInfo("Europe/Moscow"))
+        now = datetime.now(MOSCOW)
         day = now.date().isoformat()
-        slug = reserve(db, channel, day) if now.weekday() == 2 and now.time() >= target else None
+        target_dt = datetime.combine(now.date(), target, tzinfo=MOSCOW)
+        due_to_prepare = now.weekday() == 2 and now >= target_dt - PREPARE_WINDOW
+        slug = reserve(db, channel, day) if due_to_prepare else None
         if slug:
             title = slug.lstrip("0123456789-").replace("-", " ")
             try:
                 with tempfile.TemporaryDirectory() as tmp:
-                    req = video_request(token, channel, prepare_video(slug, Path(tmp)))
+                    video_path = prepare_video_with_retries(slug, Path(tmp))
+                    wait_seconds = (target_dt - datetime.now(MOSCOW)).total_seconds()
+                    if wait_seconds > 0:
+                        print(f"Видео {slug} готово, жду {wait_seconds:.0f} с до {target:%H:%M} МСК.", flush=True)
+                        time.sleep(wait_seconds)
+                    req = video_request(token, channel, video_path)
             except Exception:
                 record(db, channel, day, slug, "failed")
                 notify(token, f"❌ {title}: видео не загружено. Не удалось подготовить файл.")
