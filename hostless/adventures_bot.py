@@ -11,7 +11,6 @@ import json
 import shutil
 import os
 import random
-import sqlite3
 import subprocess
 import tempfile
 import time
@@ -22,6 +21,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
+from state import connect, lock_reservations
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 PREPARE_WINDOW = timedelta(minutes=30)
@@ -117,11 +117,11 @@ def video_request(token, channel, video):
 
 
 def reserve(db, channel, day):
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        recent = db.execute("SELECT slug FROM posts WHERE channel=? ORDER BY day DESC",
+    with db.transaction():
+        lock_reservations(db)
+        recent = db.execute("SELECT slug FROM posts WHERE channel=%s ORDER BY day DESC",
                             (channel,)).fetchall()
-        if db.execute("SELECT 1 FROM posts WHERE channel=? AND day=?", (channel, day)).fetchone():
+        if db.execute("SELECT 1 FROM posts WHERE channel=%s AND day=%s", (channel, day)).fetchone():
             return None
         pool = draw_pool()
         history = [slug for (slug,) in recent if slug in pool]
@@ -129,7 +129,7 @@ def reserve(db, channel, day):
         if history:
             used.add(history[0])
         slug = random.choice([s for s in pool if s not in used])
-        db.execute("INSERT INTO posts VALUES (?,?,?)", (channel, day, slug))
+        db.execute("INSERT INTO posts VALUES (%s,%s,%s)", (channel, day, slug))
         return slug
 
 
@@ -150,12 +150,12 @@ def notify(token, message):
 
 
 def record(db, channel, day, slug, outcome):
-    with db:
-        db.execute("INSERT INTO deliveries VALUES (?, ?, ?, ?)", (channel, day, slug, outcome))
+    with db.transaction():
+        db.execute("INSERT INTO deliveries (channel,day,slug,outcome) VALUES (%s,%s,%s,%s)", (channel, day, slug, outcome))
 
 
 def statistics(db, channel):
-    rows = db.execute("SELECT day, slug, outcome FROM deliveries WHERE channel=? ORDER BY rowid DESC",
+    rows = db.execute("SELECT day, slug, outcome FROM deliveries WHERE channel=%s ORDER BY id DESC",
                       (channel,)).fetchall()
     sent = [row for row in rows if row[2] == "sent"]
     failed = sum(row[2] == "failed" for row in rows)
@@ -216,9 +216,7 @@ def main():
     token = os.getenv("BOT_TOKEN") or getpass.getpass("Токен от @BotFather: ")
     channel = os.getenv("CHANNEL_ID") or input("@имя или ID канала: ").strip()
     target = datetime.strptime(os.getenv("POST_TIME", "10:00"), "%H:%M").time()
-    db = sqlite3.connect(os.getenv("BOT_DB_PATH") or Path(__file__).with_suffix(".sqlite3"), timeout=15)
-    db.execute("CREATE TABLE IF NOT EXISTS posts(channel TEXT, day TEXT, slug TEXT, PRIMARY KEY(channel,day))")
-    db.execute("CREATE TABLE IF NOT EXISTS deliveries(channel TEXT, day TEXT, slug TEXT, outcome TEXT)")
+    db = connect()
     if args.commands:
         check_commands(db, channel, token)
         return
@@ -242,16 +240,16 @@ def main():
             except Exception:
                 record(db, channel, day, slug, "failed")
                 notify(token, f"❌ {title}: видео не загружено. Не удалось подготовить файл.")
-                with db:
-                    db.execute("DELETE FROM posts WHERE channel=? AND day=?", (channel, day))
+                with db.transaction():
+                    db.execute("DELETE FROM posts WHERE channel=%s AND day=%s", (channel, day))
                 raise
             try:
                 with urlopen(req, timeout=300) as response:
                     print("Опубликовано:", slug, json.load(response)["result"]["message_id"], flush=True)
             except HTTPError as exc:
                 if 400 <= exc.code < 500:
-                    with db:
-                        db.execute("DELETE FROM posts WHERE channel=? AND day=?", (channel, day))
+                    with db.transaction():
+                        db.execute("DELETE FROM posts WHERE channel=%s AND day=%s", (channel, day))
                     if exc.code == 429:
                         delay = json.load(exc).get("parameters", {}).get("retry_after", 60)
                         time.sleep(delay)
