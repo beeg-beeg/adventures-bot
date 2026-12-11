@@ -3,34 +3,21 @@ import fcntl
 import json
 import os
 import signal
-import sqlite3
 import subprocess
 import sys
 import threading
+import tempfile
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from state import initialize
 
 ROOT = Path(__file__).resolve().parent
 MOSCOW = ZoneInfo('Europe/Moscow')
 
 def publish_window(now):
     return now.weekday() == 2 and (930 <= now.hour * 100 + now.minute < 1400)
-
-def initialize(path):
-    if not path.parent.is_dir():
-        raise RuntimeError('Persistent /data volume required')
-    with path.with_suffix('.init.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if path.exists():
-            return
-        seed = (ROOT / 'history_seed.sqlite3').as_uri() + '?mode=ro'
-        temporary = path.with_suffix('.staging')
-        with sqlite3.connect(seed, uri=True) as source, sqlite3.connect(temporary) as target:
-            source.backup(target)
-            assert target.execute('PRAGMA quick_check').fetchone() == ('ok',)
-        temporary.replace(path)
 
 def run_job(db_path, job, args, timeout):
     with db_path.with_suffix('.' + job + '.lock').open('a') as lock:
@@ -77,8 +64,9 @@ class Health(BaseHTTPRequestHandler):
 
 def main():
     os.umask(0o077)
-    db_path = Path(os.environ.setdefault('BOT_DB_PATH','/data/adventures_bot.sqlite3'))
-    initialize(db_path)
+    db_path = Path(tempfile.gettempdir()) / 'adventures-bot'
+    if os.getenv('DATABASE_URL'):
+        initialize(ROOT / 'history_seed.sqlite3')
     active = os.getenv('BOT_ACTIVE') == '1'
     if active or os.getenv('BOT_VALIDATE') == '1':
         if not run_job(db_path, 'check', ['check.py'], 90):
