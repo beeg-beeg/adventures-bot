@@ -1,8 +1,7 @@
 """Read-only deployment validation; never log tokens or exception URLs."""
 import os
 import shutil
-import sqlite3
-from pathlib import Path
+from state import connect
 
 from adventures_bot import telegram
 
@@ -11,11 +10,8 @@ def main():
         return 'Missing required binaries'
     token = os.environ['BOT_TOKEN']
     channel = os.environ['CHANNEL_ID']
-    path = Path(os.getenv('BOT_DB_PATH') or 'adventures_bot.sqlite3').resolve()
-    with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
-        if db.execute('PRAGMA quick_check').fetchone() != ('ok',):
-            return 'Unable to verify history integrity'
-        if not db.execute('SELECT 1 FROM posts WHERE channel=? LIMIT 1', (channel,)).fetchone():
+    with connect() as db:
+        if not db.execute('SELECT 1 FROM posts WHERE channel=%s LIMIT 1', (channel,)).fetchone():
             return 'CHANNEL_ID does not match the saved history'
     me = telegram(token,'getMe',{})
     if me['username'].lower() != 'ntbtsadventuresbot':
